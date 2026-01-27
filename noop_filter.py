@@ -109,23 +109,78 @@ def render(dataset, episode_ids, scores, starts, ends):
     plt.close(fig)
 
 
-NOOP_MAX_VALUE = 1e-2
+NOOP_MAX_VALUE = 5e-5
+NOOP_GRIPPER_MAX_VALUE = 1e-1
 def is_noop(action):
     action = action.squeeze().numpy()
-    conditions = np.asarray([x < NOOP_MAX_VALUE for x in action])
-    return int(conditions.all())
+    conditions = np.asarray([np.abs(x) < NOOP_MAX_VALUE for x in action[:-1]])
+    # print(conditions)
+    return int(
+        conditions.all() and
+        np.abs(action[-1]) < NOOP_GRIPPER_MAX_VALUE
+    )
+
+
+def find_gripper_transitions(dataset, episode_from_index, episode_to_index):
+    gripper_values = [dataset.hf_dataset[episode_from_index + i]["observation.state"][-1].item() for i in range(episode_to_index - episode_from_index)]
+    K = 10
+    gripper_deltas = np.asarray([gripper_values[i + K] - gripper_values[i] for i in range(len(gripper_values) - K)])
+    opening_transitions = np.where(gripper_deltas > 0.05)[0]
+    closing_transitions = np.where(gripper_deltas < -0.05)[0]
+
+    if len(opening_transitions) == 0 or len(closing_transitions) == 0:
+        fig, axes = plt.subplots(2, figsize=(12, 2.4 * 2))
+        axes[0].plot(gripper_deltas, c="orange", alpha=1)
+        axes[1].plot(gripper_values, c="blue", alpha=1)
+
+        plt.tight_layout()
+        plt.savefig("images/gripper_values.png")
+
+    # Did the episode start with the gripper closed?
+    if gripper_values[0] < 0.4:
+        # Yes: the first opening transition is for opening the gripper, so the end (releasing the bottle) is not the first opening
+        last_transition = opening_transitions[1]
+    else:
+        last_transition = opening_transitions[0]
+
+    # Did the episode end with the gripper open?
+    if gripper_values[-1] > 0.5:
+        # Yes: the last closing transition is a return home movement, so the beginning (grasping the bottle) is not the first closing
+        first_transition = closing_transitions[-1]
+    else:
+        first_transition = closing_transitions[-2]
+
+    return first_transition, last_transition
+
+
+def compute_episode_markers(dataset, episode_from_index, episode_to_index):
+    # Find gripper transitions in relative indices
+    first_gripper_transition, last_gripper_transition = find_gripper_transitions(dataset, episode_from_index, episode_to_index)
+
+    # Now we want to move backward from the first gripper transition until we have a noops sequence.
+    is_noop_indices = np.asarray([
+        is_noop(dataset.hf_dataset[i]["action"]) for i in range(episode_from_index, episode_from_index + first_gripper_transition)
+    ])
+
+    found_start = int(np.max(np.where(~is_noop_indices)))
+
+    return found_start, episode_from_index + last_gripper_transition + 100 # basically 2 seconds after releasing
 
 
 def compute_activity_scores(dataset, episode_from_index, episode_to_index):
-    scores = [
-        is_noop(dataset.hf_dataset[i]["action"] - dataset.hf_dataset[i]["observation.state"])
-        for i in range(episode_from_index, episode_to_index + 1)
-    ]
+    start, end = compute_episode_markers(dataset, episode_from_index, episode_to_index)
+
+    print(f"EPISODE: {start} - {end}")
+
+    # Everything is 1 between my two markers.
+    # Everything is 0 outside.
+    scores = [0 for i in range(start - episode_from_index)] + [1 for i in range(end - start)] + [0 for i in range(end - episode_to_index)]
+
     return scores
 
 
 def main(args):
-    dataset = LeRobotDataset("dummy", root="/mnt/storage/datasets/lerobot_ds/20251110_by8_incremental_012_lerobot")
+    dataset = LeRobotDataset("dummy", root="/mnt/storage/datasets/lerobot_ds/20251125_by8_incremental_016_NF8_bottom_facing_lerobot")
     episode_ids = list(range(10))
     scores = []
     starts = []
