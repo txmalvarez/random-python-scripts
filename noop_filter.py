@@ -84,8 +84,8 @@ def render(dataset, episode_ids, scores, starts, ends):
         try:
             # Fetch images. Key "observation.images.head_cam_left" is specific to the prompt request.
             # We access the dataset by global index.
-            start_img = dataset[global_start_idx]["observation.images.head_cam_left"]
-            end_img = dataset[global_end_idx]["observation.images.head_cam_left"]
+            start_img = dataset[global_start_idx]["observation.images.usb_cam"]
+            end_img = dataset[global_end_idx]["observation.images.usb_cam"]
 
             # Add thumbnails slightly above the score line (y=1.0)
             add_thumbnail(ax, start_img, start_local_idx, 1.0, zoom=0.25, is_end=False)
@@ -150,7 +150,9 @@ def find_gripper_transitions(dataset, episode_from_index, episode_to_index):
     else:
         first_transition = closing_transitions[-2]
 
-    return first_transition, last_transition
+    # return first_transition, last_transition
+    # Small hack because for now we only have clean data
+    return 0, opening_transitions[-1]
 
 
 def compute_episode_markers(dataset, episode_from_index, episode_to_index):
@@ -158,13 +160,27 @@ def compute_episode_markers(dataset, episode_from_index, episode_to_index):
     first_gripper_transition, last_gripper_transition = find_gripper_transitions(dataset, episode_from_index, episode_to_index)
 
     # Now we want to move backward from the first gripper transition until we have a noops sequence.
-    is_noop_indices = np.asarray([
-        is_noop(dataset.hf_dataset[i]["action"]) for i in range(episode_from_index, episode_from_index + first_gripper_transition)
-    ])
+    # is_noop_indices = np.asarray([
+    #    is_noop(dataset.hf_dataset[i]["action"]) for i in range(episode_from_index, episode_from_index + first_gripper_transition)
+    # ])
 
-    found_start = int(np.max(np.where(~is_noop_indices)))
+    # found_start = int(np.max(np.where(~is_noop_indices)))
 
-    return found_start, episode_from_index + last_gripper_transition + 100 # basically 2 seconds after releasing
+    # return found_start, episode_from_index + last_gripper_transition + 100 # basically 2 seconds after releasing
+
+    # We check the value of the A2ZR joint. If the joint is straight at 7 seconds before we use 5 seconds.
+    SECONDS_BEFORE = 7
+    start_index = int(max(episode_from_index, episode_from_index + last_gripper_transition - int(SECONDS_BEFORE * dataset.meta.fps)))
+    elbow_value = dataset.hf_dataset[start_index]["observation.state"][4]
+
+    if np.abs(elbow_value) < 0.5:
+        SECONDS_BEFORE = 5
+
+    SECONDS_AFTER = 5
+    return (
+        max(episode_from_index, episode_from_index + last_gripper_transition - int(SECONDS_BEFORE * dataset.meta.fps)),
+        min(episode_to_index, episode_from_index + last_gripper_transition + int(SECONDS_AFTER * dataset.meta.fps))
+    )
 
 
 def compute_activity_scores(dataset, episode_from_index, episode_to_index):
@@ -174,13 +190,14 @@ def compute_activity_scores(dataset, episode_from_index, episode_to_index):
 
     # Everything is 1 between my two markers.
     # Everything is 0 outside.
-    scores = [0 for i in range(start - episode_from_index)] + [1 for i in range(end - start)] + [0 for i in range(end - episode_to_index)]
+    # We just need a zero a the start and end
+    scores = [0] + [0 for i in range(start - episode_from_index)] + [1 for i in range(end - start)] + [0 for i in range(end - episode_to_index)] + [0]
 
     return scores
 
 
 def main(args):
-    dataset = LeRobotDataset("dummy", root="/mnt/storage/datasets/lerobot_ds/20251125_by8_incremental_016_NF8_bottom_facing_lerobot")
+    dataset = LeRobotDataset("dummy", root="/home/tx/Code/python_playground/20250919_store_2_auto_lerobot")
     episode_ids = list(range(10))
     scores = []
     starts = []
